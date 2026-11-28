@@ -1,0 +1,14 @@
+services:
+  ytb-dl-tool:
+    image: ghcr.io/sandystar/ytb_dl_tool:latest
+    container_name: ytb-dl-tool
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=8080
+      - YTB_DL_DATA_DIR=/app/data
+    volumes:
+      - ./data:/app/data
+      - ../ytb_dl_work:/work

@@ -1,0 +1,16 @@
+schema_version = 2
+
+[[sources]]
+name = "Example Creator"
+
+[[sources.targets]]
+url = "https://www.youtube.com/@ExampleCreator/videos"
+output_directory = "00-Default/ExampleCreator"
+profile = "not_live"
+incremental = true
+
+[[sources.targets]]
+url = "https://www.youtube.com/@ExampleCreator/streams"
+output_directory = "00-Default/ExampleCreator"
+profile = "stream_archive"
+incremental = true

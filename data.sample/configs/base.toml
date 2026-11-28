@@ -1,0 +1,63 @@
+# YTB Studio Deck — Base Environment & Credentials Configuration (TOML)
+# 首次部署请根据自身环境修改工作目录、代理、WebDAV 与 Git 授权配置
+
+language = "zh-CN"
+theme = "dark"
+log_level = "info"
+log_retention_days = 7
+server_port = 8080
+work_dir = ""
+cookie_file = "cookies.txt"
+
+[proxy]
+  enabled = false
+  url = ""
+
+[download]
+  output_dir = "video"
+  archive_filename = "archive.txt"
+  output_template = "%(upload_date>%Y)s/%(upload_date)s/%(id)s.%(ext)s"
+
+[webdav]
+  enabled = false
+  url = "http://192.168.1.100:5005"
+  username = ""
+  password = ""
+  remote_path = "/Share/Media/Youtube"
+  full_sha256_verify = false
+
+[git]
+  enabled = false
+  remote_name = "origin"
+  remote_url = ""
+  branch = "main"
+  auth_mode = "token"
+  token = ""
+  username = ""
+  password = ""
+  ssh_key_path = ""
+  author_name = ""
+  author_email = ""
+  commit_template = "更新 {{date}}"
+  max_file_size_mb = 50
+
+[toolchain]
+  ytdlp_path = ""
+  ffmpeg_path = ""
+  ffprobe_path = ""
+  node_path = ""
+  git_path = ""
+  github_mirror = ""
+
+[schedule]
+  enabled = false
+  mode = "daily"
+  daily_time = "03:00"
+  week_days = [0]
+  cron_expr = "0 3 * * *"
+  [schedule.steps]
+    update_ytdlp = false
+    download = true
+    clean_noise = true
+    archive_webdav = true
+    git_sync = true

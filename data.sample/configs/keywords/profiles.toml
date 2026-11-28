@@ -1,0 +1,7 @@
+[profiles.not_live]
+download_conditions = "!is_live&live_status!=is_upcoming"
+
+[profiles.stream_archive]
+extends = ["not_live"]
+include_groups = ["archive_topic"]
+exclude_groups = ["short_or_chat"]

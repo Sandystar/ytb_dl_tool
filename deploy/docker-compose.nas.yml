@@ -1,0 +1,25 @@
+# ==============================================================================
+# YTB Studio Deck — NAS 极简部署 Compose 配置（无需拉取源码，直接拉取 GHCR 镜像运行）
+# 使用方法：
+#   1. 在飞牛 FNOS / 群晖 / Unraid 新建任意目录（例如 /vol1/1000/docker/ytb_dl_tool）
+#   2. 将本文件放入该目录并命名为 docker-compose.yml，按实际路径调整下方 volumes
+#   3. 启动：docker compose up -d
+#   4. 升级新版本：docker compose pull && docker compose up -d
+# ==============================================================================
+
+services:
+  ytb-dl-tool:
+    image: ghcr.io/sandystar/ytb_dl_tool:latest
+    container_name: ytb-dl-tool
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=8080
+      - YTB_DL_DATA_DIR=/app/data
+    volumes:
+      # 持久化配置、日志与热更工具目录（自动在宿主机生成 configs/*.toml）
+      - ./data:/app/data
+      # 挂载你的视频下载与 Git 记录同步仓库目录（容器内固定填 /work）
+      - ./work:/work

@@ -1,0 +1,5 @@
+[groups.archive_topic]
+terms = ["tutorial", "review", "documentary"]
+
+[groups.short_or_chat]
+terms = ["shorts", "free chat", "雑談"]
