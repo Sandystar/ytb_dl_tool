@@ -266,6 +266,19 @@ async function testWebDAV() {
   }
 }
 
+async function testProxy() {
+  busy.value = true
+  errNotice.value = ''
+  notice.value = ''
+  try {
+    notice.value = await callBackend<string>('TestProxy', sysDraft.proxy)
+  } catch (err) {
+    errNotice.value = formatError(err)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function testGitDraft() {
   busy.value = true
   errNotice.value = ''
@@ -942,10 +955,16 @@ const gitAuthOptions = [
           <div class="space-y-2.5 border-t border-[var(--border-hairline)] pt-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="font-medium">{{ t('settings.proxyTitle') }}</span>
-              <label class="inline-flex cursor-pointer items-center gap-1.5">
-                <input v-model="sysDraft.proxy.enabled" type="checkbox" />
-                <span>{{ t('settings.proxyEnable') }}</span>
-              </label>
+              <div class="flex items-center gap-3">
+                <label class="inline-flex cursor-pointer items-center gap-1.5">
+                  <input v-model="sysDraft.proxy.enabled" type="checkbox" />
+                  <span>{{ t('settings.proxyEnable') }}</span>
+                </label>
+                <button type="button" class="deck-btn !py-1 !text-xs" :disabled="busy" @click="testProxy">
+                  <PlugZap :size="13" :stroke-width="1.6" />
+                  {{ t('settings.testProxyBtn') }}
+                </button>
+              </div>
             </div>
 
             <div>
@@ -957,6 +976,12 @@ const gitAuthOptions = [
                 class="deck-input mt-1 font-mono-num"
               />
               <p class="mt-1 text-[11px] text-[var(--text-muted)]">{{ t('settings.proxyHint') }}</p>
+              <div
+                v-if="sysDraft.proxy.url.trim() && !sysDraft.proxy.enabled"
+                class="mt-1.5 rounded-[3px] border border-[var(--standby-amber)] bg-[var(--standby-amber-soft)] px-2.5 py-1.5 text-[11px]"
+              >
+                {{ t('settings.proxyDisabledWarn') }}
+              </div>
             </div>
           </div>
 

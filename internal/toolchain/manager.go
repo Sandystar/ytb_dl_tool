@@ -772,18 +772,75 @@ func fetchGitHubRelease(ctx context.Context, cli *http.Client, repo string) (ghR
 	req.Header.Set("User-Agent", "ytb-dl-tool/2.0")
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := cli.Do(req)
+	if err == nil {
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			var rel ghRelease
+			if decErr := json.NewDecoder(resp.Body).Decode(&rel); decErr == nil && rel.TagName != "" {
+				return rel, nil
+			}
+		}
+		// Shared proxy exit nodes frequently hit GitHub anonymous API 403/429 rate limits;
+		// fall back to github.com/releases/latest 302 redirect which has no API rate limit.
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+			if fbRel, fbErr := fetchGitHubReleaseViaWebRedirect(ctx, cli, repo); fbErr == nil {
+				return fbRel, nil
+			}
+		}
+		return ghRelease{}, fmt.Errorf("GitHub API HTTP %d", resp.StatusCode)
+	}
+	return ghRelease{}, err
+}
+
+func fetchGitHubReleaseViaWebRedirect(ctx context.Context, cli *http.Client, repo string) (ghRelease, error) {
+	noRedirCli := *cli
+	noRedirCli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://github.com/"+repo+"/releases/latest", nil)
+	if err != nil {
+		return ghRelease{}, err
+	}
+	req.Header.Set("User-Agent", "ytb-dl-tool/2.0")
+	resp, err := noRedirCli.Do(req)
 	if err != nil {
 		return ghRelease{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return ghRelease{}, fmt.Errorf("GitHub API HTTP %d", resp.StatusCode)
+
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	idx := strings.Index(loc, "/releases/tag/")
+	if idx < 0 {
+		return ghRelease{}, fmt.Errorf("redirect lookup HTTP %d", resp.StatusCode)
 	}
-	var rel ghRelease
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return ghRelease{}, err
+	tag := strings.Trim(loc[idx+len("/releases/tag/"):], "/")
+	if tag == "" {
+		return ghRelease{}, errors.New("empty release tag from redirect")
 	}
-	return rel, nil
+
+	dlPrefix := fmt.Sprintf("https://github.com/%s/releases/download/%s/", repo, tag)
+	var assets []ghAsset
+	switch repo {
+	case "yt-dlp/yt-dlp":
+		for _, name := range []string{"yt-dlp.exe", "yt-dlp_arm64.exe", "yt-dlp_linux", "yt-dlp_linux_aarch64", "yt-dlp_macos", "SHA2-256SUMS"} {
+			assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: dlPrefix + name})
+		}
+	case "yt-dlp/FFmpeg-Builds":
+		for _, name := range []string{"ffmpeg-master-latest-win64-gpl.zip", "ffmpeg-master-latest-linux64-gpl.tar.xz", "ffmpeg-master-latest-linuxarm64-gpl.tar.xz", "checksums.sha256"} {
+			assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: dlPrefix + name})
+		}
+	case "git-for-windows/git":
+		ver := strings.TrimPrefix(tag, "v")
+		ver = strings.ReplaceAll(ver, ".windows.1", "")
+		ver = strings.ReplaceAll(ver, ".windows.", ".")
+		for _, name := range []string{fmt.Sprintf("MinGit-%s-64-bit.zip", ver), fmt.Sprintf("MinGit-%s-arm64.zip", ver)} {
+			assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: dlPrefix + name})
+		}
+	}
+	return ghRelease{
+		TagName: tag,
+		Assets:  assets,
+	}, nil
 }
 
 func downloadBytes(ctx context.Context, cli *http.Client, rawURL string) ([]byte, error) {

@@ -20,14 +20,18 @@ COPY --from=frontend-builder /src/frontend/dist ./frontend/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -tags server -o /out/ytb-dl-server ./cmd/server
 
-# Stage 3: Self-contained NAS Runtime Image (git + openssh + nodejs + ffmpeg + yt-dlp pre-bundled)
-FROM alpine:3.20
+# Stage 3: Standard glibc Runtime Image (100% compatible with official yt-dlp_linux, FFmpeg-Builds & Node.js Linux binaries)
+FROM debian:bookworm-slim
 ARG TARGETARCH
-RUN apk add --no-cache ca-certificates tzdata git openssh-client nodejs ffmpeg curl && \
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      ca-certificates tzdata git openssh-client nodejs ffmpeg curl xz-utils && \
+    rm -rf /var/lib/apt/lists/* && \
     YTDLP_BIN="yt-dlp_linux" && \
     if [ "$TARGETARCH" = "arm64" ]; then YTDLP_BIN="yt-dlp_linux_aarch64"; fi && \
     curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_BIN}" -o /usr/local/bin/yt-dlp && \
-    chmod 0755 /usr/local/bin/yt-dlp
+    chmod 0755 /usr/local/bin/yt-dlp && \
+    /usr/local/bin/yt-dlp --version
 
 WORKDIR /app
 COPY --from=backend-builder /out/ytb-dl-server /app/ytb-dl-server

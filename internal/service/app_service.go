@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -234,7 +236,35 @@ func (s *AppService) ClearDownloadLogs() domain.DownloadSnapshot {
 	return s.dlMgr.ClearLogs()
 }
 
-// --- WebDAV & Archive RPCs ---
+// --- WebDAV, Proxy & Archive RPCs ---
+
+func (s *AppService) TestProxy(cfg config.ProxyConfig) (string, error) {
+	norm := config.NormalizeProxyURL(cfg.URL)
+	if norm == "" {
+		return "", errors.New("请先填写代理服务器地址（如 http://127.0.0.1:7890）")
+	}
+	pu, err := url.Parse(norm)
+	if err != nil {
+		return "", fmt.Errorf("代理地址格式无效：%w", err)
+	}
+	cli := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(pu)},
+		Timeout:   8 * time.Second,
+	}
+	t0 := time.Now()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodHead, "https://www.youtube.com/generate_204", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "ytb-dl-tool/2.0")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("通过代理 (%s) 访问 YouTube 失败：%w", norm, err)
+	}
+	defer resp.Body.Close()
+	ms := time.Since(t0).Milliseconds()
+	return fmt.Sprintf("代理连通成功：%s -> YouTube (HTTP %d, %d ms)", norm, resp.StatusCode, ms), nil
+}
 
 func (s *AppService) TestWebDAV(cfg config.WebDAVConfig) domain.WebDAVStatus {
 	if cfg.Password == config.SecretMask {
