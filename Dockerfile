@@ -20,31 +20,18 @@ COPY --from=frontend-builder /src/frontend/dist ./frontend/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -tags server -o /out/ytb-dl-server ./cmd/server
 
-# Stage 3: Lightweight glibc Runtime Image (no X11/Mesa bloat; static yt-dlp FFmpeg-Builds + yt-dlp_linux)
+# Stage 3: Ultra-Slim glibc Base (~35 MB compressed; zero pre-bundled media/VCS tools — all downloaded on-demand via Web UI into /app/data/bin)
 FROM debian:bookworm-slim
-ARG TARGETARCH
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-      ca-certificates tzdata git openssh-client nodejs curl xz-utils && \
-    rm -rf /var/lib/apt/lists/* && \
-    YTDLP_BIN="yt-dlp_linux" && \
-    FFMPEG_PKG="ffmpeg-master-latest-linux64-gpl.tar.xz" && \
-    if [ "$TARGETARCH" = "arm64" ]; then \
-      YTDLP_BIN="yt-dlp_linux_aarch64"; \
-      FFMPEG_PKG="ffmpeg-master-latest-linuxarm64-gpl.tar.xz"; \
-    fi && \
-    curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_BIN}" -o /usr/local/bin/yt-dlp && \
-    chmod 0755 /usr/local/bin/yt-dlp && \
-    curl -fsSL "https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/${FFMPEG_PKG}" | \
-      tar -xJ --strip-components=2 -C /usr/local/bin --wildcards "*/bin/ffmpeg" "*/bin/ffprobe" && \
-    chmod 0755 /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
+      ca-certificates tzdata libcurl4 libstdc++6 openssh-client && \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY --from=backend-builder /out/ytb-dl-server /app/ytb-dl-server
 COPY data.sample /app/data.sample
 
 ENV TZ=Asia/Shanghai
-ENV YTB_IN_DOCKER=1
 ENV YTB_DL_DATA_DIR=/app/data
 ENV PORT=8080
 

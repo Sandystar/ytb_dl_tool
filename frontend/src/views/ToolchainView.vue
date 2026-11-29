@@ -40,6 +40,16 @@ async function installOrUpdate(id: string) {
   }
 }
 
+async function installAll() {
+  errMsg.value = ''
+  try {
+    const snap = await callBackend<ToolchainSnapshot>('InstallAllTools')
+    emit('update:snapshot', snap)
+  } catch (err) {
+    errMsg.value = formatError(err)
+  }
+}
+
 function specifyCustomPath(tool: ToolStatusItem) {
   emit('pickFile', tool.customPath || tool.resolvedPath, async (selectedFile) => {
     errMsg.value = ''
@@ -72,7 +82,7 @@ function importFromDir() {
   emit('pickDirectory', async (dir) => {
     try {
       const count = await callBackend<number>('ImportToolsFromDirectory', dir)
-      feedback.value = `Imported ${count} binaries -> ./data/bin`
+      feedback.value = t('toolchain.importedNotice', { count })
       const snap = await callBackend<ToolchainSnapshot>('GetToolchainSnapshot')
       emit('update:snapshot', snap)
     } catch (err) {
@@ -91,19 +101,28 @@ function importFromDir() {
         <p class="mt-0.5 text-xs text-[var(--text-secondary)]">{{ t('toolchain.subtitle') }}</p>
       </div>
 
-      <div class="flex items-center gap-2">
-        <button type="button" class="deck-btn" @click="importFromDir">
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" class="deck-btn" :disabled="snapshot.updating" @click="importFromDir">
           <FolderInput :size="14" :stroke-width="1.6" />
           {{ t('toolchain.importDirBtn') }}
         </button>
         <button
           type="button"
-          class="deck-btn deck-btn-primary"
+          class="deck-btn"
           :disabled="snapshot.checking || snapshot.updating"
           @click="checkUpdates"
         >
           <RefreshCw :size="14" :stroke-width="1.6" :class="{ 'animate-spin': snapshot.checking }" />
           {{ t('toolchain.checkUpdatesBtn') }}
+        </button>
+        <button
+          type="button"
+          class="deck-btn deck-btn-primary"
+          :disabled="snapshot.checking || snapshot.updating"
+          @click="installAll"
+        >
+          <Download :size="14" :stroke-width="1.6" />
+          {{ t('toolchain.installAllBtn') }}
         </button>
       </div>
     </header>

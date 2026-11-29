@@ -196,9 +196,11 @@
   },
   "toolchain": {
     "title": "Managed Toolchain",
-    "subtitle": "All binaries are specified internally or hosted in ./data/bin/ without relying on OS PATH",
+    "subtitle": "Zero pre-bundled binaries — all 5 tools are configured internally or downloaded on demand into ./data/bin/ without relying on OS PATH",
     "checkUpdatesBtn": "Check Updates",
+    "installAllBtn": "Install / Update All",
     "importDirBtn": "Import From Folder",
+    "importedNotice": "Imported {count} binaries into ./data/bin",
     "managedDirLabel": "Portable Bin Dir",
     "src_custom": "Internal Custom Path",
     "src_managed": "./data/bin Managed",
@@ -213,7 +215,7 @@
     "updateBtn": "Update Now",
     "reinstallBtn": "Reinstall Managed",
     "nodeInternalHint": "Independent of OS PATH: click Specify Path to pick a local node binary or download portable Node.js into ./data/bin",
-    "gitInternalHint": "Independent of OS PATH: click Specify Path to bind a local git binary (e.g. cmd/git.exe) or download portable MinGit into ./data/bin/mingit"
+    "gitInternalHint": "Independent of OS PATH: click Specify Path to bind a local git binary or download portable Git into ./data/bin"
   },
   "settings": {
     "title": "Configuration Center",

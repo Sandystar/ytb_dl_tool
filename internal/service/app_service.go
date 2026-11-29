@@ -410,6 +410,19 @@ func (s *AppService) InstallOrUpdateTool(toolID string) (domain.ToolchainSnapsho
 	return s.toolMgr.Snapshot(), nil
 }
 
+func (s *AppService) InstallAllTools() (domain.ToolchainSnapshot, error) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		_, _ = s.toolMgr.InstallOrUpdateAll(ctx)
+		if !s.dlMgr.IsRunning() {
+			_ = s.dlMgr.Reload()
+		}
+	}()
+	time.Sleep(60 * time.Millisecond)
+	return s.toolMgr.Snapshot(), nil
+}
+
 func (s *AppService) ImportToolsFromDirectory(dirPath string) (int, error) {
 	n, err := s.toolMgr.ImportFromDirectory(dirPath)
 	if err == nil && !s.dlMgr.IsRunning() {

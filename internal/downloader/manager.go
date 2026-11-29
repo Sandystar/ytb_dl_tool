@@ -438,9 +438,10 @@ func (m *Manager) BatchCounts() (succeeded int, failed int, cancelled int) {
 func (m *Manager) runBatch(ctx context.Context, selected []PlannedTask, done chan struct{}) {
 	defer close(done)
 
-	// Re-resolve latest binary paths right before execution in case toolchain was updated
+	// Re-resolve latest binary paths right before execution in case toolchain was updated or manually copied into ./data/bin
 	ytdlpExe, _, _ := m.tools.ResolveBinary("yt-dlp")
 	ffmpegExe, _, ffmpegOK := m.tools.ResolveBinary("ffmpeg")
+	nodeExe, _, nodeOK := m.tools.ResolveBinary("node")
 
 	for _, task := range selected {
 		if ctx.Err() != nil {
@@ -451,8 +452,7 @@ func (m *Manager) runBatch(ctx context.Context, selected []PlannedTask, done cha
 		if ytdlpExe != "" && len(argv) > 0 {
 			argv[0] = ytdlpExe
 		}
-		_ = ffmpegExe
-		_ = ffmpegOK
+		argv = ensureRuntimeToolArgs(argv, ffmpegExe, ffmpegOK, nodeExe, nodeOK)
 		m.runSingleTask(ctx, task, argv)
 	}
 
@@ -481,6 +481,39 @@ func (m *Manager) runBatch(ctx context.Context, selected []PlannedTask, done cha
 	m.revision++
 	m.mu.Unlock()
 	m.notify()
+}
+
+func ensureRuntimeToolArgs(argv []string, ffmpegExe string, ffmpegOK bool, nodeExe string, nodeOK bool) []string {
+	hasFFmpeg := false
+	hasNode := false
+	sepIdx := -1
+	for i, a := range argv {
+		if a == "--ffmpeg-location" {
+			hasFFmpeg = true
+		} else if a == "--js-runtimes" {
+			hasNode = true
+		} else if a == "--" && sepIdx < 0 {
+			sepIdx = i
+		}
+	}
+	var inject []string
+	if ffmpegOK && ffmpegExe != "" && !hasFFmpeg {
+		inject = append(inject, "--ffmpeg-location", ffmpegExe)
+	}
+	if nodeOK && nodeExe != "" && !hasNode {
+		inject = append(inject, "--no-js-runtimes", "--js-runtimes", "node:"+nodeExe)
+	}
+	if len(inject) == 0 {
+		return argv
+	}
+	if sepIdx >= 0 {
+		out := make([]string, 0, len(argv)+len(inject))
+		out = append(out, argv[:sepIdx]...)
+		out = append(out, inject...)
+		out = append(out, argv[sepIdx:]...)
+		return out
+	}
+	return append(argv, inject...)
 }
 
 func (m *Manager) runSingleTask(ctx context.Context, task PlannedTask, argv []string) {

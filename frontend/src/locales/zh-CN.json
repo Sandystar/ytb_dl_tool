@@ -196,9 +196,11 @@
   },
   "toolchain": {
     "title": "第三方工具链托管",
-    "subtitle": "所有组件均支持工具内部独立指定或托管于 ./data/bin/，摆脱系统环境变量依赖",
+    "subtitle": "零内置外部工具，全部 5 项组件均通过工具内指定路径或一键下载托管于 ./data/bin/，彻底脱离系统环境变量",
     "checkUpdatesBtn": "检查官方更新",
+    "installAllBtn": "一键下载/更新全部",
     "importDirBtn": "从本地目录导入",
+    "importedNotice": "已导入 {count} 个工具二进制至 ./data/bin",
     "managedDirLabel": "便携托管目录",
     "src_custom": "工具内指定路径",
     "src_managed": "./data/bin 托管",
@@ -212,8 +214,8 @@
     "installBtn": "一键下载至托管目录",
     "updateBtn": "升级至最新版",
     "reinstallBtn": "重新下载托管版",
-    "nodeInternalHint": "已脱离系统环境变量：请点击「指定路径」选择本地 node 可执行程序，或一键下载便携版至 ./data/bin",
-    "gitInternalHint": "已脱离系统环境变量：请点击「指定路径」绑定本地 git 可执行程序（如 cmd/git.exe），或一键下载便携版 MinGit 至 ./data/bin/mingit"
+    "nodeInternalHint": "已脱离系统环境变量：请点击「指定路径」选择本地 node 可执行程序，或一键下载官方便携版至 ./data/bin",
+    "gitInternalHint": "已脱离系统环境变量：请点击「指定路径」绑定本地 git 可执行程序，或一键下载官方便携版 Git 至 ./data/bin"
   },
   "settings": {
     "title": "系统与业务配置中心",

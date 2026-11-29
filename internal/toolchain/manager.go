@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,7 +16,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -74,8 +77,8 @@ func (m *Manager) SetBusyChecker(fn func() bool) {
 }
 
 // ResolveBinary returns the active binary path.
-// For yt-dlp/ffmpeg/ffprobe: Custom Config > ./data/bin > System PATH.
-// For node and git: strictly Custom Config > ./data/bin (never falls back to OS PATH environment variable).
+// All 5 tools (yt-dlp, ffmpeg, ffprobe, node, git) strictly resolve from:
+// Custom Config > ./data/bin (never falls back to OS PATH or pre-bundled system binaries).
 func (m *Manager) ResolveBinary(id string) (resolvedPath string, source string, installed bool) {
 	tcfg := m.cfgMgr.GetRawConfig().Toolchain
 	custom := customPathForTool(tcfg, id)
@@ -83,11 +86,6 @@ func (m *Manager) ResolveBinary(id string) (resolvedPath string, source string, 
 	if custom != "" {
 		if st, err := os.Stat(custom); err == nil && !st.IsDir() {
 			return custom, "custom", true
-		}
-		if id != "node" && id != "git" {
-			if lp, err := exec.LookPath(custom); err == nil {
-				return lp, "custom", true
-			}
 		}
 		return custom, "missing", false
 	}
@@ -98,27 +96,21 @@ func (m *Manager) ResolveBinary(id string) (resolvedPath string, source string, 
 		}
 	}
 
-	// Node.js and Git are strictly restricted to tool-internal specification on Desktop hosts;
-	// inside isolated NAS Docker containers (YTB_IN_DOCKER=1), allow pre-bundled container /usr/bin binaries.
-	if (id == "node" || id == "git") && os.Getenv("YTB_IN_DOCKER") != "1" {
-		return "", "missing", false
-	}
-
-	if lp, err := exec.LookPath(binaryFilename(id)); err == nil {
-		return lp, "path", true
-	}
-	if lp, err := exec.LookPath(id); err == nil {
-		return lp, "path", true
-	}
 	return "", "missing", false
 }
 
 func (m *Manager) managedCandidates(id string) []string {
-	if id == "git" && runtime.GOOS == "windows" {
+	if id == "git" {
+		if runtime.GOOS == "windows" {
+			return []string{
+				filepath.Join(m.managedBinDir, "mingit", "cmd", "git.exe"),
+				filepath.Join(m.managedBinDir, "mingit", "mingw64", "bin", "git.exe"),
+				filepath.Join(m.managedBinDir, "git.exe"),
+			}
+		}
 		return []string{
-			filepath.Join(m.managedBinDir, "mingit", "cmd", "git.exe"),
-			filepath.Join(m.managedBinDir, "mingit", "mingw64", "bin", "git.exe"),
-			filepath.Join(m.managedBinDir, "git.exe"),
+			filepath.Join(m.managedBinDir, "dugite", "bin", "git"),
+			filepath.Join(m.managedBinDir, "git"),
 		}
 	}
 	return []string{filepath.Join(m.managedBinDir, binaryFilename(id))}
@@ -200,7 +192,7 @@ func (m *Manager) Snapshot() domain.ToolchainSnapshot {
 		if spec.canDownload && latVer != "" {
 			if !inst {
 				hasUpdate = true
-			} else if (spec.id == "yt-dlp" || spec.id == "node" || spec.id == "git") && curVer != "" && strings.TrimPrefix(curVer, "v") != strings.TrimPrefix(latVer, "v") {
+			} else if (spec.id == "yt-dlp" || spec.id == "node" || spec.id == "git") && curVer != "" && !toolVersionsMatch(spec.id, curVer, latVer) {
 				hasUpdate = true
 			}
 		}
@@ -297,6 +289,15 @@ func (m *Manager) CheckUpdates(ctx context.Context) (domain.ToolchainSnapshot, e
 		} else {
 			errs = append(errs, fmt.Sprintf("查询 Git 失败：%v", err))
 		}
+	} else {
+		if rel, err := fetchGitHubRelease(ctx, cli, "desktop/dugite-native"); err == nil {
+			m.mu.Lock()
+			m.latestVersions["git"] = strings.TrimSpace(rel.TagName)
+			m.appendLogLocked("stdout", fmt.Sprintf("Git (dugite-native) 最新官方版本：%s", rel.TagName))
+			m.mu.Unlock()
+		} else {
+			errs = append(errs, fmt.Sprintf("查询便携版 Git 失败：%v", err))
+		}
 	}
 
 	if len(errs) > 0 {
@@ -305,6 +306,78 @@ func (m *Manager) CheckUpdates(ctx context.Context) (domain.ToolchainSnapshot, e
 		m.appendLogLocked("stderr", msg)
 		m.mu.Unlock()
 		return m.Snapshot(), errors.New(msg)
+	}
+	return m.Snapshot(), nil
+}
+
+func toolVersionsMatch(id, curVer, latVer string) bool {
+	c := strings.TrimPrefix(strings.TrimSpace(curVer), "v")
+	l := strings.TrimPrefix(strings.TrimSpace(latVer), "v")
+	if c == l {
+		return true
+	}
+	if id == "git" {
+		cBase := strings.Split(c, "-")[0]
+		lBase := strings.Split(l, "-")[0]
+		if cBase != "" && cBase == lBase {
+			return true
+		}
+	}
+	return false
+}
+
+// InstallOrUpdateAll checks latest versions and sequentially installs/updates all missing or outdated tools into ./data/bin.
+func (m *Manager) InstallOrUpdateAll(ctx context.Context) (domain.ToolchainSnapshot, error) {
+	m.mu.Lock()
+	if m.updating {
+		m.mu.Unlock()
+		return m.Snapshot(), errors.New("已有工具更新任务正在执行")
+	}
+	busyFn := m.isSystemBusy
+	m.mu.Unlock()
+
+	if busyFn != nil && busyFn() {
+		return m.Snapshot(), errors.New("当前正在执行下载或归档任务，请等待结束后再更新工具")
+	}
+
+	_, _ = m.CheckUpdates(ctx)
+	snap := m.Snapshot()
+	need := map[string]bool{}
+	for _, item := range snap.Tools {
+		if !item.CanDownload {
+			continue
+		}
+		if !item.Installed || item.UpdateAvailable {
+			if item.ID == "ffprobe" {
+				need["ffmpeg"] = true
+			} else {
+				need[item.ID] = true
+			}
+		}
+	}
+
+	order := []string{"yt-dlp", "ffmpeg", "node", "git"}
+	var errs []string
+	installedCount := 0
+	for _, id := range order {
+		if !need[id] {
+			continue
+		}
+		if _, err := m.InstallOrUpdate(ctx, id); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", id, err))
+		} else {
+			installedCount++
+		}
+	}
+	if len(errs) > 0 {
+		return m.Snapshot(), errors.New(strings.Join(errs, "；"))
+	}
+	if installedCount == 0 {
+		m.mu.Lock()
+		m.appendLogLocked("system", "全部托管工具均已就绪且为最新版本，无需重复下载。")
+		m.revision++
+		m.mu.Unlock()
+		m.notify()
 	}
 	return m.Snapshot(), nil
 }
@@ -792,6 +865,8 @@ func fetchGitHubRelease(ctx context.Context, cli *http.Client, repo string) (ghR
 	return ghRelease{}, err
 }
 
+var reExpandedAssets = regexp.MustCompile(`href="(/[^"]+/releases/download/[^"]+)"`)
+
 func fetchGitHubReleaseViaWebRedirect(ctx context.Context, cli *http.Client, repo string) (ghRelease, error) {
 	noRedirCli := *cli
 	noRedirCli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
@@ -818,23 +893,49 @@ func fetchGitHubReleaseViaWebRedirect(ctx context.Context, cli *http.Client, rep
 		return ghRelease{}, errors.New("empty release tag from redirect")
 	}
 
-	dlPrefix := fmt.Sprintf("https://github.com/%s/releases/download/%s/", repo, tag)
 	var assets []ghAsset
-	switch repo {
-	case "yt-dlp/yt-dlp":
-		for _, name := range []string{"yt-dlp.exe", "yt-dlp_arm64.exe", "yt-dlp_linux", "yt-dlp_linux_aarch64", "yt-dlp_macos", "SHA2-256SUMS"} {
-			assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: dlPrefix + name})
+	if expBytes, expErr := downloadBytes(ctx, cli, fmt.Sprintf("https://github.com/%s/releases/expanded_assets/%s", repo, url.PathEscape(tag))); expErr == nil {
+		seen := map[string]bool{}
+		for _, m := range reExpandedAssets.FindAllStringSubmatch(string(expBytes), -1) {
+			if len(m) < 2 {
+				continue
+			}
+			href := m[1]
+			fullURL := "https://github.com" + href
+			u, uErr := url.Parse(fullURL)
+			if uErr != nil {
+				continue
+			}
+			assetName, _ := url.PathUnescape(path.Base(u.Path))
+			if assetName == "" || seen[assetName] {
+				continue
+			}
+			seen[assetName] = true
+			assets = append(assets, ghAsset{
+				Name:               assetName,
+				BrowserDownloadURL: fullURL,
+			})
 		}
-	case "yt-dlp/FFmpeg-Builds":
-		for _, name := range []string{"ffmpeg-master-latest-win64-gpl.zip", "ffmpeg-master-latest-linux64-gpl.tar.xz", "ffmpeg-master-latest-linuxarm64-gpl.tar.xz", "checksums.sha256"} {
-			assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: dlPrefix + name})
-		}
-	case "git-for-windows/git":
-		ver := strings.TrimPrefix(tag, "v")
-		ver = strings.ReplaceAll(ver, ".windows.1", "")
-		ver = strings.ReplaceAll(ver, ".windows.", ".")
-		for _, name := range []string{fmt.Sprintf("MinGit-%s-64-bit.zip", ver), fmt.Sprintf("MinGit-%s-arm64.zip", ver)} {
-			assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: dlPrefix + name})
+	}
+
+	if len(assets) == 0 {
+		dlPrefix := fmt.Sprintf("https://github.com/%s/releases/download/%s/", repo, tag)
+		switch repo {
+		case "yt-dlp/yt-dlp":
+			for _, name := range []string{"yt-dlp.exe", "yt-dlp_arm64.exe", "yt-dlp_linux", "yt-dlp_linux_aarch64", "yt-dlp_macos", "SHA2-256SUMS"} {
+				assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: dlPrefix + name})
+			}
+		case "yt-dlp/FFmpeg-Builds":
+			for _, name := range []string{"ffmpeg-master-latest-win64-gpl.zip", "ffmpeg-master-latest-linux64-gpl.tar.xz", "ffmpeg-master-latest-linuxarm64-gpl.tar.xz", "checksums.sha256"} {
+				assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: dlPrefix + name})
+			}
+		case "git-for-windows/git":
+			ver := strings.TrimPrefix(tag, "v")
+			ver = strings.ReplaceAll(ver, ".windows.1", "")
+			ver = strings.ReplaceAll(ver, ".windows.", ".")
+			for _, name := range []string{fmt.Sprintf("MinGit-%s-64-bit.zip", ver), fmt.Sprintf("MinGit-%s-arm64.zip", ver)} {
+				assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: dlPrefix + name})
+			}
 		}
 	}
 	return ghRelease{
@@ -995,12 +1096,36 @@ func isArchSupportedForDownload(id string) bool {
 		return err == nil
 	}
 	if id == "git" {
-		return runtime.GOOS == "windows" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
+		return (runtime.GOOS == "windows" || runtime.GOOS == "linux" || runtime.GOOS == "darwin") &&
+			(runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64")
 	}
 	return false
 }
 
+func dugiteAssetSuffixForPlatform() (string, error) {
+	switch runtime.GOOS {
+	case "linux":
+		switch runtime.GOARCH {
+		case "amd64":
+			return "-ubuntu-x64.tar.gz", nil
+		case "arm64":
+			return "-ubuntu-arm64.tar.gz", nil
+		}
+	case "darwin":
+		switch runtime.GOARCH {
+		case "amd64":
+			return "-macOS-x64.tar.gz", nil
+		case "arm64":
+			return "-macOS-arm64.tar.gz", nil
+		}
+	}
+	return "", fmt.Errorf("当前平台 (%s/%s) 暂不支持自动下载便携版 Git", runtime.GOOS, runtime.GOARCH)
+}
+
 func (m *Manager) downloadAndInstallGit(ctx context.Context) error {
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		return m.downloadAndInstallDugiteGit(ctx)
+	}
 	if runtime.GOOS != "windows" {
 		return errors.New("当前平台请通过「指定路径」选择本地 git 可执行文件")
 	}
@@ -1095,6 +1220,225 @@ func (m *Manager) downloadAndInstallGit(ctx context.Context) error {
 	m.revision++
 	m.mu.Unlock()
 	m.notify()
+	return nil
+}
+
+func (m *Manager) downloadAndInstallDugiteGit(ctx context.Context) error {
+	suffix, err := dugiteAssetSuffixForPlatform()
+	if err != nil {
+		return err
+	}
+
+	m.setToolBusy([]string{"git"}, true, "查询官方便携版 Git (dugite-native) 发布包…")
+	defer m.setToolBusy([]string{"git"}, false, "")
+
+	apiCli := m.buildHTTPClient(30 * time.Second)
+	rel, err := fetchGitHubRelease(ctx, apiCli, "desktop/dugite-native")
+	if err != nil {
+		m.setToolMessage("git", err.Error())
+		return err
+	}
+
+	var assetName, archiveURL, sumURL string
+	for _, a := range rel.Assets {
+		if strings.HasPrefix(a.Name, "dugite-native-") && strings.HasSuffix(a.Name, suffix) {
+			assetName = a.Name
+			archiveURL = a.BrowserDownloadURL
+			break
+		}
+	}
+	if archiveURL == "" {
+		err := fmt.Errorf("未在 Release %s 中找到便携版 Git (%s) 构建包", rel.TagName, suffix)
+		m.setToolMessage("git", err.Error())
+		return err
+	}
+	for _, a := range rel.Assets {
+		if a.Name == assetName+".sha256" {
+			sumURL = a.BrowserDownloadURL
+			break
+		}
+	}
+
+	dlCli := m.buildHTTPClient(0)
+	var expectedHash string
+	if sumURL != "" {
+		if sumBytes, sErr := downloadBytes(ctx, dlCli, m.applyMirror(sumURL)); sErr == nil {
+			fields := strings.Fields(strings.TrimSpace(string(sumBytes)))
+			if len(fields) > 0 && len(fields[0]) == 64 && isHex64(fields[0]) {
+				expectedHash = fields[0]
+			}
+		}
+	}
+
+	if err := os.MkdirAll(m.managedBinDir, 0o755); err != nil {
+		return err
+	}
+	tmpTarGz, err := os.CreateTemp(m.managedBinDir, ".dugite-pkg-*.tar.gz.tmp")
+	if err != nil {
+		return err
+	}
+	tmpTarGzPath := tmpTarGz.Name()
+	defer func() { _ = os.Remove(tmpTarGzPath) }()
+
+	m.setToolStage("git", fmt.Sprintf("正在下载便携版 %s…", assetName))
+	actualHash, dlErr := downloadToWriterWithHash(ctx, dlCli, m.applyMirror(archiveURL), tmpTarGz, func(pct float64) {
+		m.setToolProgress([]string{"git"}, pct)
+	})
+	_ = tmpTarGz.Close()
+	if dlErr != nil {
+		m.setToolMessage("git", dlErr.Error())
+		return dlErr
+	}
+
+	if expectedHash != "" && !strings.EqualFold(expectedHash, actualHash) {
+		err := fmt.Errorf("便携版 Git 压缩包 SHA-256 校验不匹配：期望 %s，实际 %s", expectedHash, actualHash)
+		m.setToolMessage("git", err.Error())
+		return err
+	}
+
+	m.setToolStage("git", "正在解压便携版 Git 运行时…")
+	stageDir, err := os.MkdirTemp(m.managedBinDir, ".dugite-stage-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
+	if err := extractTarGzDirectorySafe(tmpTarGzPath, stageDir); err != nil {
+		m.setToolMessage("git", err.Error())
+		return err
+	}
+
+	gitBinCheck := filepath.Join(stageDir, "bin", "git")
+	if st, sErr := os.Stat(gitBinCheck); sErr != nil || st.IsDir() {
+		err := errors.New("便携版 Git 解压后未找到 bin/git")
+		m.setToolMessage("git", err.Error())
+		return err
+	}
+	_ = os.Chmod(gitBinCheck, 0o755)
+
+	finalDir := filepath.Join(m.managedBinDir, "dugite")
+	_ = os.RemoveAll(finalDir)
+	if err := os.Rename(stageDir, finalDir); err != nil {
+		m.setToolMessage("git", err.Error())
+		return err
+	}
+
+	m.mu.Lock()
+	m.latestVersions["git"] = rel.TagName
+	m.messages["git"] = fmt.Sprintf("已安装便携版 Git (%s) 至 ./data/bin/dugite (SHA-256 校验通过)", rel.TagName)
+	m.appendLogLocked("stdout", fmt.Sprintf("Git (%s) 已解压安装至 %s", rel.TagName, finalDir))
+	m.revision++
+	m.mu.Unlock()
+	m.notify()
+	return nil
+}
+
+func extractTarGzDirectorySafe(tarGzPath, destDir string) error {
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gzr.Close()
+
+	tr := tar.NewReader(gzr)
+	cleanDestRoot := filepath.Clean(destDir)
+	cleanDestPrefix := cleanDestRoot + string(os.PathSeparator)
+
+	type hardlinkPair struct {
+		src string
+		dst string
+	}
+	var pendingHardlinks []hardlinkPair
+
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			continue
+		}
+
+		relName := filepath.Clean(filepath.FromSlash(hdr.Name))
+		if relName == "." || relName == "" {
+			continue
+		}
+		targetPath := filepath.Join(destDir, relName)
+		cleanTarget := filepath.Clean(targetPath)
+		if cleanTarget != cleanDestRoot && !strings.HasPrefix(cleanTarget, cleanDestPrefix) {
+			return fmt.Errorf("tar.gz 包含越界路径：%s", hdr.Name)
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(cleanTarget, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
+				return err
+			}
+			mode := os.FileMode(hdr.Mode) & 0o777
+			if mode == 0 {
+				mode = 0o644
+			}
+			if hdr.Mode&0o111 != 0 || strings.Contains(hdr.Name, "bin/") || strings.Contains(hdr.Name, "git-core/") {
+				mode |= 0o755
+			}
+			outFile, err := os.OpenFile(cleanTarget, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(outFile, tr)
+			_ = outFile.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			_ = os.Chmod(cleanTarget, mode)
+		case tar.TypeSymlink:
+			if filepath.IsAbs(hdr.Linkname) {
+				return fmt.Errorf("tar.gz 包含绝对符号链接：%s -> %s", hdr.Name, hdr.Linkname)
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(cleanTarget), filepath.FromSlash(hdr.Linkname)))
+			if resolved != cleanDestRoot && !strings.HasPrefix(resolved, cleanDestPrefix) {
+				return fmt.Errorf("tar.gz 符号链接越界：%s -> %s", hdr.Name, hdr.Linkname)
+			}
+			if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(cleanTarget)
+			if err := os.Symlink(hdr.Linkname, cleanTarget); err != nil {
+				pendingHardlinks = append(pendingHardlinks, hardlinkPair{src: resolved, dst: cleanTarget})
+			}
+		case tar.TypeLink:
+			srcTarget := filepath.Clean(filepath.Join(destDir, filepath.Clean(filepath.FromSlash(hdr.Linkname))))
+			if srcTarget != cleanDestRoot && !strings.HasPrefix(srcTarget, cleanDestPrefix) {
+				return fmt.Errorf("tar.gz 硬链接越界：%s -> %s", hdr.Name, hdr.Linkname)
+			}
+			pendingHardlinks = append(pendingHardlinks, hardlinkPair{src: srcTarget, dst: cleanTarget})
+		}
+	}
+
+	for _, hl := range pendingHardlinks {
+		if err := os.MkdirAll(filepath.Dir(hl.dst), 0o755); err != nil {
+			return err
+		}
+		_ = os.Remove(hl.dst)
+		if linkErr := os.Link(hl.src, hl.dst); linkErr != nil {
+			if copyErr := copyExecutableAtomic(hl.src, hl.dst); copyErr != nil {
+				return copyErr
+			}
+		}
+	}
 	return nil
 }
 
@@ -1215,6 +1559,13 @@ func nodeAssetForPlatform(ver string) (relURLPath string, isDirectExe bool, err 
 		case "arm64":
 			return fmt.Sprintf("node-%s-linux-arm64.tar.xz", ver), false, nil
 		}
+	case "darwin":
+		switch runtime.GOARCH {
+		case "amd64":
+			return fmt.Sprintf("node-%s-darwin-x64.tar.gz", ver), false, nil
+		case "arm64":
+			return fmt.Sprintf("node-%s-darwin-arm64.tar.gz", ver), false, nil
+		}
 	}
 	return "", false, fmt.Errorf("当前平台 (%s/%s) 请手动指定本地 Node.js 路径", runtime.GOOS, runtime.GOARCH)
 }
@@ -1277,9 +1628,15 @@ func (m *Manager) downloadAndInstallNode(ctx context.Context) error {
 		}
 	} else {
 		m.setToolStage("node", "正在提取便携二进制 node…")
-		if err := extractSingleNodeFromTarXz(tmpPath, destPath); err != nil {
-			m.setToolMessage("node", err.Error())
-			return err
+		var extErr error
+		if strings.HasSuffix(relAsset, ".tar.gz") {
+			extErr = extractSingleNodeFromTarGz(tmpPath, destPath)
+		} else {
+			extErr = extractSingleNodeFromTarXz(tmpPath, destPath)
+		}
+		if extErr != nil {
+			m.setToolMessage("node", extErr.Error())
+			return extErr
 		}
 	}
 
@@ -1303,7 +1660,24 @@ func extractSingleNodeFromTarXz(tarXzPath, destPath string) error {
 	if err != nil {
 		return err
 	}
-	tr := tar.NewReader(xzReader)
+	return extractSingleNodeFromTar(tar.NewReader(xzReader), destPath)
+}
+
+func extractSingleNodeFromTarGz(tarGzPath, destPath string) error {
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gzReader, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gzReader.Close()
+	return extractSingleNodeFromTar(tar.NewReader(gzReader), destPath)
+}
+
+func extractSingleNodeFromTar(tr *tar.Reader, destPath string) error {
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {

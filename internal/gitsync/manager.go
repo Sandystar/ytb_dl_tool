@@ -671,7 +671,8 @@ func runGitSimple(ctx context.Context, gitBin, dir string, args ...string) (stri
 func runGitRaw(ctx context.Context, gitBin, dir string, extraEnv []string, redact func(string) string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, gitBin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), extraEnv...)
+	env := append(os.Environ(), portableGitRuntimeEnv(gitBin)...)
+	cmd.Env = append(env, extraEnv...)
 	procutil.HideWindow(cmd)
 
 	var stdout, stderr bytes.Buffer
@@ -692,4 +693,41 @@ func runGitRaw(ctx context.Context, gitBin, dir string, extraEnv []string, redac
 		return nil, errors.New(msg)
 	}
 	return stdout.Bytes(), nil
+}
+
+// portableGitRuntimeEnv supplies GIT_EXEC_PATH, GIT_TEMPLATE_DIR, and GIT_SSL_CAINFO when running
+// portable dugite-native Git from ./data/bin/dugite on Linux/macOS without host Git installed.
+func portableGitRuntimeEnv(gitBin string) []string {
+	if runtime.GOOS == "windows" || gitBin == "" {
+		return nil
+	}
+	root := filepath.Dir(filepath.Dir(gitBin))
+	execPath := filepath.Join(root, "libexec", "git-core")
+	st, err := os.Stat(execPath)
+	if err != nil || !st.IsDir() {
+		return nil
+	}
+	var env []string
+	env = append(env, "GIT_EXEC_PATH="+execPath)
+	curPath := os.Getenv("PATH")
+	gitPathPrefix := filepath.Dir(gitBin) + string(os.PathListSeparator) + execPath
+	if curPath != "" {
+		env = append(env, "PATH="+gitPathPrefix+string(os.PathListSeparator)+curPath)
+	} else {
+		env = append(env, "PATH="+gitPathPrefix)
+	}
+	tmplDir := filepath.Join(root, "share", "git-core", "templates")
+	if tst, tErr := os.Stat(tmplDir); tErr == nil && tst.IsDir() {
+		env = append(env, "GIT_TEMPLATE_DIR="+tmplDir)
+	}
+	for _, certFile := range []string{
+		"/etc/ssl/certs/ca-certificates.crt",
+		filepath.Join(root, "ssl", "cacert.pem"),
+	} {
+		if cst, cErr := os.Stat(certFile); cErr == nil && !cst.IsDir() {
+			env = append(env, "GIT_SSL_CAINFO="+certFile)
+			break
+		}
+	}
+	return env
 }
