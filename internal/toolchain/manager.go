@@ -190,9 +190,9 @@ func (m *Manager) Snapshot() domain.ToolchainSnapshot {
 		latVer := latestCopy[spec.id]
 		hasUpdate := false
 		if spec.canDownload && latVer != "" {
-			if !inst {
+			if !inst || curVer == "" {
 				hasUpdate = true
-			} else if (spec.id == "yt-dlp" || spec.id == "node" || spec.id == "git") && curVer != "" && !toolVersionsMatch(spec.id, curVer, latVer) {
+			} else if (spec.id == "yt-dlp" || spec.id == "node" || spec.id == "git") && !toolVersionsMatch(spec.id, curVer, latVer) {
 				hasUpdate = true
 			}
 		}
@@ -1439,6 +1439,13 @@ func extractTarGzDirectorySafe(tarGzPath, destDir string) error {
 			}
 		}
 	}
+
+	_ = filepath.WalkDir(destDir, func(p string, d os.DirEntry, wErr error) error {
+		if wErr == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o755)
+		}
+		return nil
+	})
 	return nil
 }
 

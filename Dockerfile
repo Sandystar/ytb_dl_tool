@@ -20,11 +20,11 @@ COPY --from=frontend-builder /src/frontend/dist ./frontend/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -tags server -o /out/ytb-dl-server ./cmd/server
 
-# Stage 3: Ultra-Slim glibc Base (~35 MB compressed; zero pre-bundled media/VCS tools — all downloaded on-demand via Web UI into /app/data/bin)
+# Stage 3: Ultra-Slim glibc Base (~38 MB compressed; zero pre-bundled media/VCS tools — all downloaded on-demand via Web UI into /app/data/bin)
 FROM debian:bookworm-slim
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-      ca-certificates tzdata libcurl4 libstdc++6 openssh-client && \
+      ca-certificates tzdata libcurl4 libstdc++6 libatomic1 openssh-client && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
