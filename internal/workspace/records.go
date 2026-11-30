@@ -72,12 +72,50 @@ func MergeArchiveBytes(existingRemote, incomingLocal []byte) []byte {
 	return []byte(strings.Join(merged, "\n") + "\n")
 }
 
-// ParseIndexCSV parses index.csv, safely recovering legacy unquoted comma titles (fields > 3).
+// ParseIndexCSV parses index.csv, safely recovering legacy unquoted comma titles (fields > 3)
+// as well as legacy unescaped bare double-quote titles (e.g. `20231005,疲れを癒す"生"太もも,Lhooc86666M`).
 func ParseIndexCSV(raw []byte) (rows []IndexRow, hadLegacyCommas bool, err error) {
 	cleaned := bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
 	if len(bytes.TrimSpace(cleaned)) == 0 {
 		return nil, false, nil
 	}
+
+	if strictRows, hadCommas, strictErr := parseIndexCSVStrict(cleaned); strictErr == nil {
+		return strictRows, hadCommas, nil
+	}
+
+	order := make([]string, 0)
+	byID := make(map[string]IndexRow)
+	lines := strings.Split(strings.ReplaceAll(string(cleaned), "\r\n", "\n"), "\n")
+	for lineIdx, rawLine := range lines {
+		line := strings.TrimRight(rawLine, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var row IndexRow
+		if singleRows, _, sErr := parseIndexCSVStrict([]byte(line + "\n")); sErr == nil && len(singleRows) == 1 {
+			row = singleRows[0]
+		} else {
+			parsed, pErr := parseLegacyIndexLine(line)
+			if pErr != nil {
+				return nil, false, fmt.Errorf("索引 CSV 格式无效 (第 %d 行)：%w", lineIdx+1, pErr)
+			}
+			row = parsed
+		}
+		if _, exists := byID[row.VideoID]; !exists {
+			order = append(order, row.VideoID)
+		}
+		byID[row.VideoID] = row
+	}
+
+	out := make([]IndexRow, 0, len(order))
+	for _, id := range order {
+		out = append(out, byID[id])
+	}
+	return out, true, nil
+}
+
+func parseIndexCSVStrict(cleaned []byte) (rows []IndexRow, hadLegacyCommas bool, err error) {
 	reader := csv.NewReader(bytes.NewReader(cleaned))
 	reader.FieldsPerRecord = -1
 
@@ -118,6 +156,25 @@ func ParseIndexCSV(raw []byte) (rows []IndexRow, hadLegacyCommas bool, err error
 		out = append(out, byID[id])
 	}
 	return out, hadLegacyCommas, nil
+}
+
+func parseLegacyIndexLine(line string) (IndexRow, error) {
+	firstComma := strings.IndexByte(line, ',')
+	lastComma := strings.LastIndexByte(line, ',')
+	if firstComma <= 0 || lastComma <= firstComma {
+		return IndexRow{}, fmt.Errorf("无法安全解析索引记录：%s", line)
+	}
+	dateStr := strings.TrimSpace(line[:firstComma])
+	vid := strings.TrimSpace(line[lastComma+1:])
+	title := line[firstComma+1 : lastComma]
+	if len(dateStr) < 4 || !isFourDigits(dateStr[:4]) || vid == "" {
+		return IndexRow{}, fmt.Errorf("无法安全解析索引记录：%s", line)
+	}
+	return IndexRow{
+		Date:    dateStr,
+		Title:   title,
+		VideoID: vid,
+	}, nil
 }
 
 func FormatIndexCSV(rows []IndexRow) ([]byte, error) {
@@ -218,6 +275,7 @@ func SyncLocalAuthorIndexes(outputRoot string, archiveFilename string) (int, err
 	}
 
 	updatedAuthors := 0
+	var syncErrs []string
 	for _, cat := range cats {
 		if !cat.IsDir() || strings.HasPrefix(cat.Name(), ".") {
 			continue
@@ -234,12 +292,16 @@ func SyncLocalAuthorIndexes(outputRoot string, archiveFilename string) (int, err
 			authorDir := filepath.Join(catDir, author.Name())
 			changed, syncErr := syncSingleAuthorIndexFromInfoJSON(authorDir, archiveFilename)
 			if syncErr != nil {
-				return updatedAuthors, syncErr
+				syncErrs = append(syncErrs, fmt.Sprintf("%s/%s: %v", cat.Name(), author.Name(), syncErr))
+				continue
 			}
 			if changed {
 				updatedAuthors++
 			}
 		}
+	}
+	if len(syncErrs) > 0 {
+		return updatedAuthors, errors.New(strings.Join(syncErrs, "；"))
 	}
 	return updatedAuthors, nil
 }
@@ -309,7 +371,7 @@ func syncSingleAuthorIndexFromInfoJSON(authorDir string, archiveFilename string)
 		}
 	}
 
-	if !added {
+	if !added && !legacy {
 		return false, nil
 	}
 	if legacy && len(indexBytes) > 0 {

@@ -150,7 +150,10 @@ func (m *Manager) Status(ctx context.Context) domain.GitStatusSnapshot {
 		maxBytes = 50 * 1024 * 1024
 	}
 
-	if pErr == nil {
+	var statusErr string
+	if pErr != nil {
+		statusErr = pErr.Error()
+	} else {
 		for _, rawLine := range strings.Split(strings.TrimRight(string(porcelainOut), "\r\n"), "\n") {
 			if len(rawLine) < 4 {
 				continue
@@ -221,6 +224,7 @@ func (m *Manager) Status(ctx context.Context) domain.GitStatusSnapshot {
 		RecentCommits:  commits,
 		OversizedFiles: oversized,
 		PreviewMessage: RenderCommitMessage(rawCfg.CommitTemplate, time.Now(), len(changed)),
+		Error:          statusErr,
 	}
 }
 
@@ -669,7 +673,8 @@ func runGitSimple(ctx context.Context, gitBin, dir string, args ...string) (stri
 }
 
 func runGitRaw(ctx context.Context, gitBin, dir string, extraEnv []string, redact func(string) string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, gitBin, args...)
+	fullArgs := append([]string{"-c", "safe.directory=*"}, args...)
+	cmd := exec.CommandContext(ctx, gitBin, fullArgs...)
 	cmd.Dir = dir
 	env := append(os.Environ(), portableGitRuntimeEnv(gitBin)...)
 	cmd.Env = append(env, extraEnv...)

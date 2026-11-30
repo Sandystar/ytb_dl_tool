@@ -105,3 +105,43 @@ func TestLegacyIndexCSVCommaRecoveryAndMerge(t *testing.T) {
 		t.Fatalf("unexpected merged result: rows=%d legacy=%v err=%v", len(mergedRows), hadLegacyAfter, err)
 	}
 }
+
+func TestLegacyIndexCSVBareQuotesRecovery(t *testing.T) {
+	raw := "20231005,【ASMR/実写】疲れを癒す\"生\"太ももマッサージ💗【Oil Ear Massage/Thighs/Sleep/足フェチ/睡眠導入】,Lhooc86666M\r\n" +
+		"20231101,\"先頭引用\"と,カンマ混在タイトル,QAS-HtCl0oU\r\n" +
+		"20231102,\"Already \"\"RFC4180\"\", Escaped\",vid_escaped\r\n"
+
+	rows, hadLegacy, err := ParseIndexCSV([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseIndexCSV failed on bare quotes: %v", err)
+	}
+	if !hadLegacy {
+		t.Fatalf("expected hadLegacy=true")
+	}
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(rows))
+	}
+	if rows[0].Title != `【ASMR/実写】疲れを癒す"生"太ももマッサージ💗【Oil Ear Massage/Thighs/Sleep/足フェチ/睡眠導入】` {
+		t.Fatalf("unexpected row[0] title: %q", rows[0].Title)
+	}
+	if rows[1].Title != `"先頭引用"と,カンマ混在タイトル` {
+		t.Fatalf("unexpected row[1] title: %q", rows[1].Title)
+	}
+	if rows[2].Title != `Already "RFC4180", Escaped` {
+		t.Fatalf("unexpected row[2] title: %q", rows[2].Title)
+	}
+
+	formatted, err := FormatIndexCSV(rows)
+	if err != nil {
+		t.Fatalf("FormatIndexCSV failed: %v", err)
+	}
+	reParsed, hadLegacyAfter, err := ParseIndexCSV(formatted)
+	if err != nil || hadLegacyAfter || len(reParsed) != 3 {
+		t.Fatalf("round-trip failed: len=%d legacy=%v err=%v", len(reParsed), hadLegacyAfter, err)
+	}
+	for i := range rows {
+		if reParsed[i] != rows[i] {
+			t.Fatalf("row %d mismatch: got %+v, want %+v", i, reParsed[i], rows[i])
+		}
+	}
+}
