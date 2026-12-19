@@ -15,7 +15,7 @@ ARG TARGETARCH
 WORKDIR /build/src
 COPY src/go.mod src/go.sum ./
 RUN go mod download
-COPY src/embed.go ./
+COPY src/frontend/embed.go ./frontend/embed.go
 COPY src/cmd/ ./cmd/
 COPY src/internal/ ./internal/
 COPY --from=frontend-builder /build/frontend/dist ./frontend/dist

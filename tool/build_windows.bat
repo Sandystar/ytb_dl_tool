@@ -37,7 +37,7 @@ mkdir "%STAGE_DIR%"
 
 echo [STEP 3/4] Compiling Windows Desktop executable...
 pushd "%SRC_DIR%"
-set CGO_ENABLED=1
+set CGO_ENABLED=0
 go build -tags production -ldflags "-w -s -H windowsgui" -o "%STAGE_DIR%\%APP_NAME%.exe" .\cmd\desktop
 if errorlevel 1 goto :err_gobuild
 popd

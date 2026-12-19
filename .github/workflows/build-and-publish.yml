@@ -42,6 +42,7 @@ jobs:
         with:
           go-version-file: src/go.mod
           cache: true
+          cache-dependency-path: src/go.sum
 
       - name: Run Go Tests
         working-directory: src

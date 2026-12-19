@@ -5,9 +5,11 @@
 /bin/
 /build/
 /dist/
-/frontend/dist/
-/frontend/node_modules/
-/frontend/wailsjs/
+/src/frontend/dist/
+/src/frontend/node_modules/
+/src/frontend/wailsjs/
+/src/build/bin/
+node_modules/
 
 # Local skill caches & IDE state
 /.skills/

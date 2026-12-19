@@ -2,8 +2,9 @@
 /dist
 /bin
 /build
-/frontend/node_modules
-/frontend/dist
+/src/frontend/node_modules
+/src/frontend/dist
+node_modules
 /.git
 *.exe
 *.zip
