@@ -5,6 +5,7 @@ language = "zh-CN"
 theme = "dark"
 log_level = "info"
 log_retention_days = 7
+task_history_limit = 200
 server_port = 8080
 work_dir = ""
 cookie_file = "cookies.txt"

@@ -24,8 +24,8 @@ jobs:
         id: ver
         shell: pwsh
         run: |
-          $m = Select-String -Path "internal/version/version.go" -Pattern 'const\s+Version\s*=\s*"([^"]+)"'
-          if (-not $m) { throw "Version constant not found in internal/version/version.go" }
+          $m = Select-String -Path "src/internal/version/version.go" -Pattern 'Version\s*=\s*"([^"]+)"'
+          if (-not $m) { throw "Version constant not found in src/internal/version/version.go" }
           $version = $m.Matches[0].Groups[1].Value
           echo "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Detected Version: $version"
@@ -35,17 +35,21 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: src/frontend/package-lock.json
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: src/go.mod
           cache: true
 
-      - name: Execute Windows Release Batch
+      - name: Run Go Tests
+        working-directory: src
+        run: go test -count=1 ./...
+
+      - name: Execute Windows Portable Builder
         shell: cmd
-        run: call build_release.bat
+        run: call tool\build_windows.bat
 
       - name: Upload Windows Release Zip Artifact
         uses: actions/upload-artifact@v4
@@ -71,7 +75,7 @@ jobs:
       - name: Read Version Constant & Image Name
         id: meta
         run: |
-          VERSION=$(sed -n 's/.*const Version = "\([^"]*\)".*/\1/p' internal/version/version.go)
+          VERSION=$(sed -n 's/.*Version *= *"\([^"]*\)".*/\1/p' src/internal/version/version.go | head -n 1)
           if [ -z "$VERSION" ]; then echo "Version constant not found"; exit 1; fi
           VER_CLEAN=$(echo "$VERSION" | sed 's/^v//')
           IMAGE_LC=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
@@ -96,6 +100,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: tool/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
