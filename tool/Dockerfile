@@ -22,16 +22,17 @@ COPY --from=frontend-builder /build/frontend/dist ./frontend/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -tags server -o /out/ytb_dl_tool ./cmd/server
 
-# Stage 3: Minimal Alpine Runtime (target platform: linux/amd64, linux/arm64)
-FROM alpine:3.21
-RUN apk add --no-cache \
-    ca-certificates \
-    tzdata \
-    ffmpeg \
-    nodejs \
-    git \
-    python3 \
-    yt-dlp
+# Stage 3: Ultra-Slim glibc Runtime (required by managed Linux binaries in /app/data/bin: yt-dlp, ffmpeg, node, dugite git)
+FROM debian:bookworm-slim
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      ca-certificates \
+      tzdata \
+      libcurl4 \
+      libstdc++6 \
+      libatomic1 \
+      openssh-client && \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY --from=backend-builder /out/ytb_dl_tool /app/ytb_dl_tool
